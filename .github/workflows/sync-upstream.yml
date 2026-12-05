@@ -1,0 +1,27 @@
+name: Sync OpenBar upstream
+
+on:
+  schedule:
+    # 03:17 Asia/Shanghai, expressed in UTC.
+    - cron: '17 19 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-openbar-main
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'zyluoqun/OpenBar' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Sync main without force
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --method POST "repos/${GITHUB_REPOSITORY}/merge-upstream" \
+            --raw-field branch=main --jq '.message'
