@@ -25,3 +25,44 @@ jobs:
         run: |
           gh api --method POST "repos/${GITHUB_REPOSITORY}/merge-upstream" \
             --raw-field branch=main --jq '.message'
+
+      - name: Copy new upstream tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          work_dir="$(mktemp -d)"
+          trap 'rm -rf -- "$work_dir"' EXIT
+          git init --bare --quiet "$work_dir"
+          cd "$work_dir"
+
+          git remote add upstream https://github.com/margbug01/OpenBar.git
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git ls-remote --refs --tags upstream > upstream-tags
+          git ls-remote --refs --tags origin > fork-tags
+
+          declare -A fork_tags=()
+          while read -r oid ref; do
+            fork_tags["$ref"]="$oid"
+          done < fork-tags
+
+          new_tags=()
+          while read -r oid ref; do
+            existing="${fork_tags[$ref]:-}"
+            if [[ -z "$existing" ]]; then
+              new_tags+=("$ref:$ref")
+            elif [[ "$existing" != "$oid" ]]; then
+              printf '::error::Tag %s already exists with a different Git object. No tags were updated.\n' "${ref#refs/tags/}"
+              exit 1
+            fi
+          done < upstream-tags
+
+          if (( ${#new_tags[@]} == 0 )); then
+            echo "No new upstream tags."
+            exit 0
+          fi
+
+          git fetch --no-tags upstream "${new_tags[@]}"
+          gh auth setup-git --hostname github.com
+          git push --atomic origin "${new_tags[@]}"
