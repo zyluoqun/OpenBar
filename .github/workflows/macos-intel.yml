@@ -1,0 +1,48 @@
+name: Build OpenBar for Intel Mac
+
+on:
+  push:
+    branches: [build/macos-intel]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: work/go.mod
+          cache-dependency-path: work/go.sum
+      - name: Build Intel disk image
+        working-directory: work
+        run: |
+          test "$(uname -m)" = x86_64
+          mygo_version=$(go list -m -f '{{.Version}}' github.com/egoist/mygo)
+          go run "github.com/egoist/mygo/cmd/mygo@$mygo_version" build -platform darwin/amd64 -o "$RUNNER_TEMP/openbar"
+      - name: Verify the app inside the image
+        run: |
+          images=("$RUNNER_TEMP"/openbar/darwin-amd64/*.dmg)
+          test "${#images[@]}" = 1
+          mount="$RUNNER_TEMP/openbar-mounted"
+          mkdir -p "$mount" dist
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "${images[0]}"
+          trap 'hdiutil detach "$mount"' EXIT
+          app="$mount/OpenBar.app"
+          test "$(lipo -archs "$app/Contents/MacOS/OpenBar")" = x86_64
+          codesign --verify --deep --strict "$app"
+          version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")
+          cp "${images[0]}" "dist/OpenBar-v$version-macos-intel.dmg"
+          shasum -a 256 dist/*.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenBar-macOS-Intel
+          path: dist/*.dmg
+          if-no-files-found: error
+          compression-level: 0
