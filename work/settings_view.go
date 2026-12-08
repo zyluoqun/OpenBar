@@ -24,20 +24,26 @@ var (
 	dataIcon   = svg("<path d='M3 4.5c0-1.2 2.5-2 5-2s5 .8 5 2-2.5 2-5 2-5-.8-5-2z'/><path d='M3 4.5v3c0 1.2 2.5 2 5 2s5-.8 5-2v-3'/><path d='M3 7.5v3c0 1.2 2.5 2 5 2s5-.8 5-2v-3'/>")
 	syncIcon   = svg("<path d='M13 6.5A5 5 0 0 0 3.6 5M3 9.5A5 5 0 0 0 12.4 11'/><path d='M3.5 2.5V5H6M12.5 13.5V11H10'/>")
 	aboutIcon  = svg("<circle cx='8' cy='8' r='6'/><path d='M8 7.3v3.9'/><circle cx='8' cy='5.1' r='.5' fill='currentColor'/>")
+	tradeIcon  = svg("<path d='M2.5 12.5 6 8.5l2.8 2.2L13.5 4.5'/><path d='M10.5 4.5h3v3'/><path d='M2.5 14.5h11'/>")
 )
 
+// settingsPages are the settings' pages; style is a page of the chart's
+// style, the one 恢复默认 puts back.
 var settingsPages = []struct {
 	label string
 	icon  *ui.SVG
 	build func(a *application, c *ui.Context, t *ui.Theme, k palette)
+	style bool
 }{
-	{"商品", candleIcon, (*application).symbolPage},
-	{"状态行", statusIcon, (*application).statusPage},
-	{"坐标", scaleIcon, (*application).scalesPage},
-	{"版面", canvasIcon, (*application).canvasPage},
-	{"数据源", dataIcon, (*application).dataPage},
-	{"同步", syncIcon, (*application).syncPage},
-	{"关于", aboutIcon, (*application).aboutPage},
+	{"商品", candleIcon, (*application).symbolPage, true},
+	{"状态行", statusIcon, (*application).statusPage, true},
+	{"坐标", scaleIcon, (*application).scalesPage, true},
+	{"版面", canvasIcon, (*application).canvasPage, true},
+	{"数据源", dataIcon, (*application).dataPage, false},
+	{"本地接口", apiIcon, (*application).apiPage, false},
+	{"同步", syncIcon, (*application).syncPage, false},
+	{"交易", tradeIcon, (*application).tradePage, false},
+	{"关于", aboutIcon, (*application).aboutPage, false},
 }
 
 // choice is a control's own copy of a value. MyGo writes a drop-down's or a
@@ -62,15 +68,18 @@ func (a *application) openSettings() {
 	a.beforeTq = [2]string{a.set.TqUser, a.set.TqPass}
 	a.beforeAPI, a.beforeAPIPort = a.set.LocalAPI, a.set.LocalAPIPort
 	a.apiPortInput = strconv.Itoa(localAPIPort(a.set.LocalAPIPort))
+	c := a.set.OrderConfirm
+	a.confirmAll, a.confirmBuy, a.confirmSell = !c.SkipAll, !c.SkipBuy, !c.SkipSell
+	a.confirmClose, a.confirmStop, a.confirmCancel = !c.SkipClose, !c.SkipStop, !c.SkipCancel
+	a.signalHookBefore, a.signalWebhookBefore = a.set.AutoTrade.SignalHook, a.set.AutoTrade.SignalWebhook
 	a.langBefore = a.lang.chosen()
 }
 
-// openDataSettings opens the settings on the 数据源 page, for the 快期
-// account.
-func (a *application) openDataSettings() {
+// openSettingsPage opens the settings on the page labeled label.
+func (a *application) openSettingsPage(label string) {
 	a.openSettings()
 	for i, pg := range settingsPages {
-		if pg.label == "数据源" {
+		if pg.label == label {
 			a.page = i
 			return
 		}
@@ -95,11 +104,15 @@ func (a *application) closeSettings(keep bool) {
 		if a.set.Chart.Scale != a.before.Scale {
 			a.clearCompareAutoPct()
 		}
+		a.set.OrderConfirm = orderConfirmSettings{
+			SkipAll: !a.confirmAll, SkipBuy: !a.confirmBuy, SkipSell: !a.confirmSell,
+			SkipClose: !a.confirmClose, SkipStop: !a.confirmStop, SkipCancel: !a.confirmCancel,
+		}
 		a.save()
 		a.syncLocalAPI()
 		if [2]string{a.set.TqUser, a.set.TqPass} != a.beforeTq {
 			a.tq.SetLogin(a.set.TqUser, a.set.TqPass)
-			for _, cl := range a.cells { // their charts, failed for the account, load again
+			for _, cl := range a.allCells() { // their charts, failed for the account, load again
 				if market.IsCnFuture(cl.symbol) {
 					a.on(cl, func() { a.open(cl.symbol, cl.interval) })
 				}
@@ -113,6 +126,7 @@ func (a *application) closeSettings(keep bool) {
 		a.set.TqUser, a.set.TqPass = a.beforeTq[0], a.beforeTq[1]
 		a.set.LocalAPI, a.set.LocalAPIPort = a.beforeAPI, a.beforeAPIPort
 		a.apiPortInput = strconv.Itoa(localAPIPort(a.set.LocalAPIPort))
+		a.set.AutoTrade.SignalHook, a.set.AutoTrade.SignalWebhook = a.signalHookBefore, a.signalWebhookBefore
 		if a.lang.chosen() != a.langBefore {
 			a.lang.choose(a.langBefore)
 		}
@@ -175,7 +189,7 @@ func (a *application) settingsDialog(c *ui.Context, t *ui.Theme, k palette) {
 				})
 			})
 			ui.Row(c).FillWidth().Height(64).Shrink(0).Padding(0, 20).Gap(10).AlignItems(ui.Center).BorderWidth(1, 0, 0, 0).BorderColor(k.line).Children(func() {
-				if settingsPages[a.page].label != "关于" && ui.Button(c, lang.T("恢复默认")).Clicked() {
+				if settingsPages[a.page].style && ui.Button(c, lang.T("恢复默认")).Clicked() {
 					theme := a.set.Chart.Theme
 					a.set.Chart = defaultStyle()
 					a.set.Chart.Theme = theme
@@ -216,7 +230,15 @@ func (a *application) pageButton(c *ui.Context, t *ui.Theme, k palette, i int, l
 // it in the language shown.
 
 func section(c *ui.Context, t *ui.Theme, title string) {
-	ui.Text(c, lang.T(title)).FontSize(12).TextColor(t.TextMuted).Padding(20, 0, 6, 0)
+	ui.Text(c, lang.T(title)).FontSize(13).FontWeight(600).TextColor(t.Text).Padding(22, 0, 6, 0)
+}
+
+// noteW is how wide a page's notes run, the width of its rows.
+const noteW = 480
+
+// sectionNote says what a section is for, under its title.
+func sectionNote(c *ui.Context, t *ui.Theme, title string) {
+	ui.Text(c, lang.T(title)).FontSize(12).TextColor(t.TextMuted).MaxWidth(noteW).Padding(0, 0, 8, 0)
 }
 
 // row is a setting: its name, and the controls beside it.
@@ -227,11 +249,13 @@ func row(c *ui.Context, name string, controls func()) {
 	})
 }
 
-// checkRow is a setting switched by a check box, with what else it takes.
+// checkRow is a setting switched by a check box, with what else it takes
+// beside it; with nothing else its name takes the row.
 func checkRow(c *ui.Context, on *bool, name string, controls func()) {
 	ui.Row(c).FillWidth().MinHeight(40).Gap(12).AlignItems(ui.Center).Children(func() {
-		ui.Checkbox(c.Key("check-"+name), on, lang.T(name)).Width(150).Shrink(0)
+		box := ui.Checkbox(c.Key("check-"+name), on, lang.T(name))
 		if controls != nil {
+			box.Width(150).Shrink(0)
 			ui.Row(c).Grow(1).Gap(8).AlignItems(ui.Center).Children(controls)
 		}
 	})
@@ -444,29 +468,30 @@ func (a *application) canvasPage(c *ui.Context, t *ui.Theme, k palette) {
 // Shinnytech's market data (天勤).
 func (a *application) dataPage(c *ui.Context, t *ui.Theme, k palette) {
 	section(c, t, "国内期货")
-	ui.Text(c, lang.T("上期所、大商所、郑商所、中金所、广期所和上期能源的期货，行情来自信易科技（天勤），要一个免费的快期账号。搜 au、黄金、hj 都能找到主力连续，具体合约写 SHFE:au2606。")).
-		FontSize(12).TextColor(t.TextMuted).MaxWidth(440).Padding(0, 0, 8, 0)
+	sectionNote(c, t, "上期所、大商所、郑商所、中金所、广期所和上期能源的期货，行情来自信易科技（天勤），要一个免费的快期账号。搜 au、黄金、hj 都能找到主力连续，具体合约写 SHFE:au2606。")
 	row(c, "快期账号", func() {
-		ui.TextInput(c.Key("tq-user"), &a.set.TqUser).Width(240).Height(28).FontSize(13).
+		ui.TextInput(c.Key("tq-user"), &a.set.TqUser).Grow(1).MinWidth(0).Height(32).FontSize(13).
 			Background(k.field).Placeholder(lang.T("手机号、邮箱或用户名")).Label(lang.T("快期账号"))
 	})
 	row(c, "密码", func() {
-		ui.TextInput(c.Key("tq-pass"), &a.set.TqPass).Password().Width(240).Height(28).FontSize(13).
+		ui.TextInput(c.Key("tq-pass"), &a.set.TqPass).Password().Grow(1).MinWidth(0).Height(32).FontSize(13).
 			Background(k.field).Label(lang.T("快期密码"))
 	})
-	ui.Text(c, lang.T("账号和密码原样存在这台电脑的 OpenBar 设置文件里，只用来登录天勤行情。")).
-		FontSize(12).TextColor(t.TextMuted).MaxWidth(440).Padding(8, 0, 4, 0)
-	ui.Link(c, lang.T("没有账号？到信易科技免费注册"), "https://www.shinnytech.com/register-intro/")
-
-	section(c, t, "本地 AI / Agent 接口")
-	ui.Text(c, lang.T("供本机 AI 助手或脚本读取图表状态、K 线、截图，并切换品种、添加警报、画线与记录交易笔记。仅监听 127.0.0.1 本机回环地址，不会暴露到局域网。")).
-		FontSize(12).TextColor(t.TextMuted).MaxWidth(440).Padding(0, 0, 8, 0)
-	ui.Row(c).FillWidth().MinHeight(36).AlignItems(ui.Center).Children(func() {
-		ui.Checkbox(c.Key("check-local-api"), &a.set.LocalAPI, lang.T("启用本地 HTTP API（仅限 127.0.0.1）"))
+	ui.Column(c).FillWidth().Padding(4, 0, 0, 162).Gap(6).Children(func() {
+		ui.Text(c, lang.T("账号和密码原样存在这台电脑的 OpenBar 设置文件里，只用来登录天勤行情。")).FontSize(12).TextColor(t.TextMuted)
+		ui.Link(c, lang.T("没有账号？到信易科技免费注册"), "https://www.shinnytech.com/register-intro/")
 	})
+}
+
+// apiPage is the local HTTP API that AI assistants and scripts on this
+// machine drive the charts through.
+func (a *application) apiPage(c *ui.Context, t *ui.Theme, k palette) {
+	section(c, t, "本地 AI / Agent 接口")
+	sectionNote(c, t, "供本机 AI 助手或脚本读取图表状态、K 线、截图，并切换品种、添加警报、画线与记录交易笔记。仅监听 127.0.0.1 本机回环地址，不会暴露到局域网。")
+	checkRow(c, &a.set.LocalAPI, "启用本地 HTTP API（仅限 127.0.0.1）", nil)
 	_, portOK := validatePortInput(a.apiPortInput)
 	row(c, "API 端口", func() {
-		ui.TextInput(c.Key("local-api-port"), &a.apiPortInput).Width(120).Height(28).FontSize(13).FontFeatures("tnum").
+		ui.TextInput(c.Key("local-api-port"), &a.apiPortInput).Width(120).Height(32).FontSize(13).FontFeatures("tnum").
 			Background(k.field).Placeholder("19836").Label(lang.T("API 端口"))
 		if !portOK {
 			ui.Text(c, lang.T("端口需为 1024–65535 的整数，留空默认 19836")).FontSize(12).TextColor(k.down).Grow(1).MinWidth(0)
@@ -487,24 +512,25 @@ func (a *application) dataPage(c *ui.Context, t *ui.Theme, k palette) {
 		ui.Box(c).Size(8, 8).Radius(4).Shrink(0).Background(dotCol)
 		ui.Text(c, statusText).FontSize(12.5).FontFeatures("tnum").TextColor(t.Text).Grow(1).MinWidth(0)
 	})
-	ui.Column(c).FillWidth().MaxWidth(440).Margin(6, 0, 0, 0).Padding(10, 12).Gap(4).Radius(6).
-		Background(k.field).Border(1, k.line).Children(func() {
-		ui.Text(c, lang.T("可用接口")).FontSize(11.5).FontWeight(600).TextColor(t.TextMuted)
-		ui.Text(c, "GET /api/state · /api/bars · /api/export.csv · /api/snapshot.png · /api/notes").
-			FontSize(11.5).FontFeatures("tnum").TextColor(t.TextMuted)
-		ui.Text(c, "POST /api/chart · /api/alert · /api/drawing · /api/notes").
-			FontSize(11.5).FontFeatures("tnum").TextColor(t.TextMuted)
+	section(c, t, "可用接口")
+	ui.Column(c).FillWidth().MaxWidth(noteW).Padding(10, 12).Gap(8).Radius(6).Background(k.field).Children(func() {
+		for _, g := range []struct{ method, paths string }{
+			{"GET", "/api/state  /api/bars  /api/export.csv  /api/snapshot.png  /api/notes"},
+			{"POST", "/api/chart  /api/alert  /api/drawing  /api/notes"},
+		} {
+			ui.Row(c).FillWidth().Gap(10).Children(func() {
+				ui.Text(c, g.method).FontSize(11.5).FontWeight(700).TextColor(k.accent).Width(40).Shrink(0)
+				ui.Text(c, g.paths).FontSize(12).TextColor(t.Text).Grow(1).MinWidth(0)
+			})
+		}
 	})
 }
 
 // syncPage carries the setup to other machines: in a file exported and
 // imported, or through a folder they all sync.
 func (a *application) syncPage(c *ui.Context, t *ui.Theme, k palette) {
-	note := func(s string, col ui.Color) {
-		ui.Text(c, s).FontSize(12).TextColor(col).MaxWidth(440).Padding(0, 0, 8, 0)
-	}
 	section(c, t, "配置文件")
-	note(lang.T("自选、版面、指标模板、画线、警报、笔记和自己的指标脚本存成一个文件，在另一台电脑上导入。快期账号和本地接口留在这台电脑上。"), t.TextMuted)
+	sectionNote(c, t, "自选、版面、指标模板、画线、警报、笔记和自己的指标脚本存成一个文件，在另一台电脑上导入。快期账号和本地接口留在这台电脑上。")
 	ui.Row(c).Gap(8).Children(func() {
 		if ui.Button(c, lang.T("导出配置…")).Clicked() {
 			a.later = append(a.later, a.exportBundle)
@@ -515,7 +541,7 @@ func (a *application) syncPage(c *ui.Context, t *ui.Theme, k palette) {
 	})
 
 	section(c, t, "同步文件夹")
-	note(lang.T("每台电脑都选同一个由 iCloud 云盘、OneDrive、Dropbox 或 Syncthing 同步的文件夹：一台改了设置，别的电脑几秒后跟着变。不用账号，也不经过服务器。"), t.TextMuted)
+	sectionNote(c, t, "每台电脑都选同一个由 iCloud 云盘、OneDrive、Dropbox 或 Syncthing 同步的文件夹：一台改了设置，别的电脑几秒后跟着变。不用账号，也不经过服务器。")
 	row(c, "文件夹", func() {
 		dir := a.set.SyncDir
 		if dir == "" {
@@ -537,7 +563,7 @@ func (a *application) syncPage(c *ui.Context, t *ui.Theme, k palette) {
 		}
 	})
 	if o := a.syncer.offer; o != nil {
-		ui.Column(c).FillWidth().MaxWidth(440).Margin(6, 0, 0, 0).Padding(10, 12).Gap(8).Radius(6).
+		ui.Column(c).FillWidth().MaxWidth(noteW).Margin(6, 0, 0, 0).Padding(10, 12).Gap(8).Radius(6).
 			Background(k.field).Border(1, k.line).Children(func() {
 			ui.Text(c, lang.F("这个文件夹里已经有一份 %s 存的配置。用哪一份？", o.b.Saved.Local().Format("2006-01-02 15:04"))).FontSize(12.5)
 			ui.Row(c).Gap(8).Children(func() {
@@ -559,6 +585,34 @@ func (a *application) syncPage(c *ui.Context, t *ui.Theme, k palette) {
 		})
 	}
 	if a.syncer.err != "" {
-		note(a.syncer.err, k.down)
+		ui.Text(c, a.syncer.err).FontSize(12).TextColor(k.down).MaxWidth(noteW).Padding(0, 0, 8, 0)
 	}
+}
+
+// tradePage configures live trading's review dialogs and the strategy
+// signal webhook. Both are kept in this machine's settings.
+func (a *application) tradePage(c *ui.Context, t *ui.Theme, k palette) {
+	section(c, t, "下单确认")
+	sectionNote(c, t, "关闭后对应操作不再显示核对对话框，点击即直接提交；总开关关闭时全部跳过。")
+	checkRow(c, &a.confirmAll, "启用下单确认", nil)
+	// Each action's own, under the switch that skips them all.
+	for _, it := range []struct {
+		on   *bool
+		name string
+	}{{&a.confirmBuy, "买入确认"}, {&a.confirmSell, "卖出确认"}, {&a.confirmClose, "平仓确认"}, {&a.confirmStop, "止盈止损确认"}, {&a.confirmCancel, "撤单确认"}} {
+		ui.Row(c).FillWidth().MinHeight(34).Padding(0, 0, 0, 26).AlignItems(ui.Center).Children(func() {
+			ui.Checkbox(c.Key("check-"+it.name), it.on, lang.T(it.name)).Disabled(!a.confirmAll)
+		})
+	}
+
+	section(c, t, "策略信号通知")
+	sectionNote(c, t, "启用的策略在新收盘 K 线出现信号时，向指定地址发送一条 TradingView 风格的 JSON 警报。")
+	checkRow(c, &a.set.AutoTrade.SignalHook, "启用策略信号 Webhook", nil)
+	row(c, "信号 Webhook", func() {
+		ui.TextInput(c.Key("signal-webhook"), &a.set.AutoTrade.SignalWebhook).
+			Grow(1).MinWidth(0).Height(32).FontSize(13).Background(k.field).
+			Placeholder("https://").Label(lang.T("信号 Webhook"))
+	})
+	ui.Text(c, lang.T("格式：ticker、action、price、time、strategy 等字段；发送失败不影响下单。")).
+		FontSize(12).TextColor(t.TextMuted).Padding(2, 0, 0, 162)
 }
