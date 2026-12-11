@@ -86,6 +86,7 @@ type application struct {
 	// The symbol search over the charts: open, shown last frame, and whether
 	// it is adding a comparison overlay instead of switching the main symbol.
 	symSearch, symShown, symSearchCompare bool
+	exMenu                                bool    // the symbol search's menu of exchanges is open
 	winW                                  float32 // the window's width in the content's DIPs, as the last frame had it
 	bar                                   barFit  // how much the top bar folds to fit
 	watchBand                             ui.Rect // the watchlist's band under the charts, as the last frame had it
@@ -1164,10 +1165,16 @@ func (a *application) feedOf(sym string) market.Feed {
 	return ex.Feed(a.bin.HTTP, sym)
 }
 
-// barFeed is where sym's bars come from, as the chart shows them: a
+// barFeed is where sym's bars come from, asking for minutes in place of
+// 分时: its own bar size, and the feed as it is, for every other.
+func (a *application) barFeed(sym string) market.Feed {
+	return intradayFeedOf(a.barFeedOf(sym), a.interval)
+}
+
+// barFeedOf is where sym's bars come from, as the chart shows them: a
 // future's in the regular trading hours only when the settings say. It reads
 // the settings, so it is called on the main thread and the feed handed on.
-func (a *application) barFeed(sym string) market.Feed {
+func (a *application) barFeedOf(sym string) market.Feed {
 	if market.IsYahoo(sym) {
 		y := a.yahoo
 		y.RTH, y.ETH = a.set.FuturesRTH, a.set.StocksETH
@@ -1284,7 +1291,10 @@ func (a *application) loadPerps() {
 func fetchOtherTickers(ctx context.Context, h *http.Client) ([]market.Ticker, error) {
 	feeds := make([]market.Crypto, 0, 2*(len(market.Exchanges)-1))
 	for _, ex := range market.Exchanges[1:] {
-		feeds = append(feeds, ex.Spot(h), ex.Perp(h))
+		if ex.Spot != nil {
+			feeds = append(feeds, ex.Spot(h))
+		}
+		feeds = append(feeds, ex.Perp(h))
 	}
 	got, errs := make([][]market.Ticker, len(feeds)), make([]error, len(feeds))
 	var wg sync.WaitGroup
@@ -1582,6 +1592,9 @@ func (a *application) delay() time.Duration {
 // or a future's session (9:30 or 18:00 the evening before, New York time),
 // a pair's midnight as the settings say.
 func (a *application) dayOf() func(int64) int64 {
+	if a.interval == intradayKey {
+		return a.intradayDayOf() // 分时's day is the one its bars are of
+	}
 	if in, ok := market.InstrumentOf(a.symbol); ok {
 		return in.SessionStart
 	}
